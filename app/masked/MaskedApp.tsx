@@ -15,7 +15,6 @@ async function api(body?: object) {
 
 export default function MaskedApp() {
   const [items, setItems] = useState<Masked[] | null>(null);
-  const [user, setUser] = useState("");
   const [signedOut, setSignedOut] = useState(false);
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,7 +29,7 @@ export default function MaskedApp() {
   };
 
   useEffect(() => {
-    api().then((d) => { setItems(d.items); setUser(d.username); }).catch(fail);
+    api().then((d) => setItems(d.items)).catch(fail);
   }, []);
 
   const copy = async (email: string) => {
@@ -59,6 +58,15 @@ export default function MaskedApp() {
     }
   };
 
+  const remove = async (m: Masked) => {
+    if (!confirm(`Delete ${m.email}? Mail to it will bounce and it can't be restored.`)) return;
+    try {
+      await api({ action: "delete", id: m.id });
+      setItems((list) => list!.filter((x) => x.id !== m.id));
+      if (made === m.email) setMade(null);
+    } catch (e) { fail(e); }
+  };
+
   if (signedOut) {
     return (
       <main className="center">
@@ -75,7 +83,7 @@ export default function MaskedApp() {
       <header>
         <img src="/icon.png" alt="" />
         <h1>Masked email</h1>
-        <form method="post" action="/masked/logout"><button className="link" title={user}>Sign out</button></form>
+        <form method="post" action="/masked/logout"><button className="link">Sign out</button></form>
       </header>
 
       <form className="new" onSubmit={create}>
@@ -101,7 +109,12 @@ export default function MaskedApp() {
                 <div className="label">{m.description || m.email.split(".")[0]}</div>
                 <div className="addr" onClick={() => copy(m.email)} title="Copy">{copied === m.email ? "Copied" : m.email}</div>
               </div>
-              <button className="switch" role="switch" aria-checked={m.enable} aria-label={m.enable ? "Turn off" : "Turn on"} onClick={() => toggle(m)} />
+              <div className="actions">
+                <button className="switch" role="switch" aria-checked={m.enable} aria-label={m.enable ? "Turn off" : "Turn on"} onClick={() => toggle(m)} />
+                <button className="delete" aria-label={`Delete ${m.email}`} title="Delete" onClick={() => remove(m)}>
+                  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4l1-2zm-3 6h12l-1 12H7L6 9zm4 2v8h2v-8h-2zm4 0v8h2v-8h-2z"/></svg>
+                </button>
+              </div>
             </li>
           ))}
         </ul>

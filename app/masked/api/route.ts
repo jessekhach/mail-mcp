@@ -1,4 +1,4 @@
-import { accessToken, createMasked, listMasked, setMaskedEnabled } from "@/lib/masked";
+import { accessToken, createMasked, deleteMasked, listMasked, setMaskedEnabled } from "@/lib/masked";
 
 function json(data: unknown, status: number, setCookies: string[] = []) {
   const headers = new Headers({ "Cache-Control": "no-store" });
@@ -25,6 +25,9 @@ export async function POST(req: Request) {
   if (body.action === "create") return run(req, (t) => createMasked(t, String(body.label ?? "").trim()));
   if (body.action === "toggle" && typeof body.id === "string") {
     return run(req, (t) => setMaskedEnabled(t, body.id, body.enable === true).then(() => ({ ok: true })));
+  }
+  if (body.action === "delete" && typeof body.id === "string") {
+    return run(req, (t) => deleteMasked(t, body.id).then(() => ({ ok: true })));
   }
   return json({ error: "bad_request" }, 400);
 }

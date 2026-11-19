@@ -119,6 +119,11 @@ export async function createMasked(token: string, label: string): Promise<Masked
   return { id: made.id, email: made.email, description: label || null, forDomain: null, enable: true, createdAt: new Date().toISOString() };
 }
 
+export async function deleteMasked(token: string, id: string): Promise<void> {
+  const { result } = await maskedCall(token, "x:MaskedEmail/set", { destroy: [id] });
+  if (result.notDestroyed?.[id]) throw new JmapError(`Could not delete: ${JSON.stringify(result.notDestroyed[id])}`);
+}
+
 export async function setMaskedEnabled(token: string, id: string, enable: boolean): Promise<void> {
   const { result } = await maskedCall(token, "x:MaskedEmail/set", { update: { [id]: { enable } } });
   if (result.notUpdated?.[id]) throw new JmapError(`Could not update: ${JSON.stringify(result.notUpdated[id])}`);
