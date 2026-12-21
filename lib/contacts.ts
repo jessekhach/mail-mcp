@@ -32,7 +32,7 @@ function fullName(c: any): string {
   if (c.name?.full) return c.name.full;
   const parts = (c.name?.components ?? []) as { kind: string; value: string }[];
   const pick = (k: string) => parts.filter((p) => p.kind === k).map((p) => p.value);
-  return [...pick("title"), ...pick("given"), ...pick("given2"), ...pick("surname"), ...pick("surname2"), ...pick("credential")].join(" ") || (Object.values(c.nicknames ?? {}) as any[])[0]?.name || "";
+  return [...pick("title"), ...pick("given"), ...pick("given2"), ...pick("surname"), ...pick("surname2"), ...pick("generation"), ...pick("credential")].join(" ") || (Object.values(c.nicknames ?? {}) as any[])[0]?.name || "";
 }
 
 function summarize(c: any) {
@@ -50,8 +50,39 @@ function formatAddress(a: any): string {
   return ((a.components ?? []) as any[]).map((p) => p.value).filter((v) => v && v.trim()).join(" ");
 }
 
-const keyed = (list: string[], prefix: string, make: (v: string) => object) =>
-  Object.fromEntries(list.map((v, i) => [`${prefix}${i + 1}`, make(v.trim())]));
+type Entries = Record<string, any>;
+type NamePart = { kind: string; value: string };
+
+function freeKey(used: Entries, prefix: string): string {
+  let n = 1;
+  while (`${prefix}${n}` in used) n++;
+  return `${prefix}${n}`;
+}
+
+/** Makes entries from a list, reusing the old entry (labels and all) where the value is the same. */
+function mergeList(old: Entries, list: string[], prefix: string, read: (e: any) => string, make: (v: string) => object): Entries {
+  const out: Entries = {};
+  for (const v of list.map((x) => x.trim())) {
+    const key = Object.keys(old).find((k) => !(k in out) && read(old[k])?.trim() === v);
+    out[key ?? freeKey({ ...old, ...out }, prefix)] = key ? old[key] : make(v);
+  }
+  return out;
+}
+
+/** Changes the first entry that matches, or adds one, and keeps the others. */
+function mergeFirst(old: Entries, prefix: string, value: object, matches: (e: any) => boolean = () => true): Entries {
+  const key = Object.keys(old).find((k) => matches(old[k])) ?? freeKey(old, prefix);
+  return { ...old, [key]: { ...old[key], ...value } };
+}
+
+/** Swaps one kind of name part where it stands, adds it at the end, or removes it when the value is empty. */
+function mergeName(parts: NamePart[], kind: string, value?: string): NamePart[] {
+  if (value === undefined) return parts;
+  const at = parts.findIndex((p) => p.kind === kind);
+  const rest = parts.filter((p) => p.kind !== kind);
+  if (value) rest.splice(at < 0 ? rest.length : at, 0, { kind, value });
+  return rest;
+}
 
 const fields = {
   first_name: z.string().optional(),
@@ -65,27 +96,29 @@ const fields = {
   note: z.string().optional(),
 };
 
-/** Turns tool arguments into JSContact properties. List fields replace what's there. */
-function cardFields(a: { [K in keyof typeof fields]?: any }, existingName?: any) {
+/** Turns tool arguments into JSContact properties, keeping what the card has beyond them. */
+function cardFields(a: { [K in keyof typeof fields]?: any }, card: any = {}) {
   const out: Record<string, unknown> = {};
   if (a.first_name !== undefined || a.last_name !== undefined) {
-    const old = (existingName?.components ?? []) as { kind: string; value: string }[];
-    const given = a.first_name ?? old.find((p) => p.kind === "given")?.value;
-    const surname = a.last_name ?? old.find((p) => p.kind === "surname")?.value;
-    const components = [given && { kind: "given", value: given }, surname && { kind: "surname", value: surname }].filter(Boolean);
-    out.name = { components, full: [given, surname].filter(Boolean).join(" ") };
+    const components = mergeName(mergeName(card.name?.components ?? [], "given", a.first_name), "surname", a.last_name);
+    out.name = { ...card.name, components, full: fullName({ name: { components } }) };
   }
-  if (a.organization !== undefined) out.organizations = a.organization ? { o1: { name: a.organization } } : null;
-  if (a.job_title !== undefined) out.titles = a.job_title ? { t1: { name: a.job_title, kind: "title" } } : null;
-  if (a.emails) out.emails = keyed(a.emails, "e", (address) => ({ address }));
-  if (a.phones) out.phones = keyed(a.phones, "p", (number) => ({ number }));
-  if (a.addresses) out.addresses = keyed(a.addresses, "a", (full) => ({ full }));
+  if (a.organization !== undefined) out.organizations = a.organization ? mergeFirst(card.organizations ?? {}, "o", { name: a.organization }) : null;
+  if (a.job_title !== undefined) out.titles = a.job_title ? mergeFirst(card.titles ?? {}, "t", { name: a.job_title, kind: "title" }, (t) => t.kind !== "role") : null;
+  if (a.emails) out.emails = mergeList(card.emails ?? {}, a.emails, "e", (e) => e.address, (address) => ({ address }));
+  if (a.phones) out.phones = mergeList(card.phones ?? {}, a.phones, "p", (p) => p.number, (number) => ({ number }));
+  if (a.addresses) out.addresses = mergeList(card.addresses ?? {}, a.addresses, "a", formatAddress, (full) => ({ full }));
   if (a.birthday !== undefined) {
     const m = a.birthday.match(/^(\d{4})-(\d{2})-(\d{2})$/);
     if (a.birthday && !m) throw new Error("birthday must be YYYY-MM-DD.");
-    out.anniversaries = m ? { b1: { kind: "birth", date: { "@type": "PartialDate", year: +m[1], month: +m[2], day: +m[3] } } } : null;
+    const isBirth = (x: any) => x.kind === "birth";
+    const old: Entries = card.anniversaries ?? {};
+    const others = Object.entries(old).filter(([, x]) => !isBirth(x));
+    out.anniversaries = m
+      ? mergeFirst(old, "b", { kind: "birth", date: { "@type": "PartialDate", year: +m[1], month: +m[2], day: +m[3] } }, isBirth)
+      : others.length ? Object.fromEntries(others) : null;
   }
-  if (a.note !== undefined) out.notes = a.note ? { n1: { note: a.note } } : null;
+  if (a.note !== undefined) out.notes = a.note ? mergeFirst(card.notes ?? {}, "n", { note: a.note }) : null;
   return out;
 }
 
@@ -176,13 +209,9 @@ export function registerContactTools(server: McpServer) {
     async ({ id, ...a }, ctx) => {
       const { token, session } = await auth(ctx as Ctx);
       const acct = accountId(session);
-      let name;
-      if (a.first_name !== undefined || a.last_name !== undefined) {
-        const r0 = await run(token, session, [["ContactCard/get", { accountId: acct, ids: [id], properties: ["name"] }, "g"]]);
-        if (!r0.g.list[0]) throw new Error(`No contact with id ${id}`);
-        name = r0.g.list[0].name;
-      }
-      const patch = cardFields(a, name);
+      const r0 = await run(token, session, [["ContactCard/get", { accountId: acct, ids: [id], properties: ["name", "organizations", "titles", "emails", "phones", "addresses", "anniversaries", "notes"] }, "g"]]);
+      if (!r0.g.list[0]) throw new Error(`No contact with id ${id}`);
+      const patch = cardFields(a, r0.g.list[0]);
       if (!Object.keys(patch).length) throw new Error("Nothing to change.");
       const r = await run(token, session, [["ContactCard/set", { accountId: acct, update: { [id]: patch } }, "s"]]);
       if (r.s.notUpdated?.[id]) throw new Error(`The server refused the change: ${JSON.stringify(r.s.notUpdated[id])}`);
