@@ -4,7 +4,7 @@ import { call, download, getSession, upload, VACATION, parseAddress, formatAddre
 
 export type Ctx = { http?: { authInfo?: { token: string } } };
 type Mailbox = { id: string; name: string; role: string | null; parentId: string | null; totalEmails: number; unreadEmails: number };
-type Identity = { id: string; name: string; email: string; textSignature?: string | null; htmlSignature?: string | null };
+type Identity = { id: string; name: string; email: string; textSignature?: string | null; htmlSignature?: string | null; replyTo?: Address[] | null; bcc?: Address[] | null };
 
 /** The address's server-stored signature, ready to go under the body. */
 const signature = (i: Identity) => {
@@ -34,7 +34,7 @@ async function getMailboxes(token: string, s: Session): Promise<Mailbox[]> {
 
 export async function getIdentities(token: string, s: Session): Promise<Identity[]> {
   const r = await call(token, s, [["Identity/get", { accountId: s.accountId }, "i"]]);
-  return r.i.list.map((i: Identity) => ({ id: i.id, name: i.name, email: i.email, textSignature: i.textSignature, htmlSignature: i.htmlSignature }));
+  return r.i.list.map((i: Identity) => ({ id: i.id, name: i.name, email: i.email, textSignature: i.textSignature, htmlSignature: i.htmlSignature, replyTo: i.replyTo, bcc: i.bcc }));
 }
 
 /** Matches a mailbox by id, role (inbox, sent, drafts, trash, archive, junk) or name. */
@@ -112,6 +112,8 @@ type Attachment = { blobId: string; type: string; name: string };
 async function compose(token: string, s: Session, c: Compose, send: boolean) {
   const boxes = await getMailboxes(token, s);
   const drafts = byRole(boxes, "drafts");
+  const listed = new Set([...c.to, ...(c.cc ?? []), ...(c.bcc ?? [])].map((x) => x.email.toLowerCase()));
+  const bcc = [...(c.bcc ?? []), ...(c.identity.bcc ?? []).filter((x) => !listed.has(x.email.toLowerCase()))];
   const email: Record<string, unknown> = {
     mailboxIds: { [drafts.id]: true },
     keywords: { $draft: true, $seen: true },
@@ -122,18 +124,21 @@ async function compose(token: string, s: Session, c: Compose, send: boolean) {
     textBody: [{ partId: "text", type: "text/plain" }],
     ...(c.html ? { htmlBody: [{ partId: "html", type: "text/html" }] } : {}),
     ...(c.cc?.length ? { cc: c.cc } : {}),
+    // The mail app that sends a draft reads its Bcc from here.
+    ...(!send && bcc.length ? { bcc } : {}),
+    ...(c.identity.replyTo?.length ? { replyTo: c.identity.replyTo } : {}),
     ...(c.inReplyTo?.length ? { inReplyTo: c.inReplyTo, references: c.references } : {}),
     ...(c.attachments?.length ? { attachments: c.attachments.map((a) => ({ ...a, disposition: "attachment" })) } : {}),
   };
   const calls: [string, Record<string, unknown>, string][] = [["Email/set", { accountId: s.accountId, create: { draft: email } }, "e"]];
   if (send) {
     const sent = byRole(boxes, "sent");
-    const rcpt = [...c.to, ...(c.cc ?? []), ...(c.bcc ?? [])].map((a) => ({ email: a.email }));
+    const rcpt = [...c.to, ...(c.cc ?? []), ...bcc].map((a) => ({ email: a.email }));
     calls.push([
       "EmailSubmission/set",
       {
         accountId: s.accountId,
-        // Bcc goes only in the envelope, never in the headers.
+        // A sent message has its Bcc only in the envelope, never in the headers.
         create: { sub: { identityId: c.identity.id, emailId: "#draft", envelope: { mailFrom: { email: c.identity.email }, rcptTo: rcpt } } },
         onSuccessUpdateEmail: { "#sub": { [`mailboxIds/${drafts.id}`]: null, [`mailboxIds/${sent.id}`]: true, "keywords/$draft": null } },
       },
