@@ -403,7 +403,7 @@ export function registerTools(server: McpServer) {
     "reply_to_email",
     {
       title: "Reply to email",
-      description: "Replies to a message, threading it correctly and quoting the original. Sends from the address the original was sent to unless 'from' is given. Set send=false to save as a draft instead.",
+      description: "Replies to a message, threading it correctly and quoting the original. Sends from the address the original was sent to unless 'from' is given. Replying to a message you sent writes to its recipients again, from the same address. Set send=false to save as a draft instead.",
       inputSchema: z.object({
         email_id: z.string(),
         body: z.string(),
@@ -428,10 +428,11 @@ export function registerTools(server: McpServer) {
 
       const mine = new Set(ids.map((i) => i.email.toLowerCase()));
       const addressedTo = [...(o.to ?? []), ...(o.cc ?? [])] as Address[];
-      const fromEmail = a.from ?? addressedTo.find((x) => mine.has(x.email.toLowerCase()))?.email;
+      const sentByMe = o.to?.length && o.from?.length && (o.from as Address[]).every((x) => mine.has(x.email.toLowerCase()));
+      const fromEmail = a.from ?? (sentByMe ? o.from[0].email : addressedTo.find((x) => mine.has(x.email.toLowerCase()))?.email);
       const identity = pickIdentity(ids, fromEmail, session.username);
 
-      const to: Address[] = o.replyTo?.length ? o.replyTo : o.from ?? [];
+      const to: Address[] = sentByMe ? o.to : o.replyTo?.length ? o.replyTo : o.from ?? [];
       const toSet = new Set(to.map((x) => x.email.toLowerCase()));
       const cc = a.reply_all ? addressedTo.filter((x) => !mine.has(x.email.toLowerCase()) && !toSet.has(x.email.toLowerCase())) : [];
       const subject = /^re:/i.test(o.subject ?? "") ? o.subject : `Re: ${o.subject ?? ""}`;
