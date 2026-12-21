@@ -2,6 +2,8 @@
 // Every call uses the caller's own OAuth access token from the JMAP server, so this
 // connector stores no credentials.
 
+import { OAuthError, OAuthErrorCode } from "@modelcontextprotocol/server";
+
 const CORE = "urn:ietf:params:jmap:core";
 export const MAIL = [CORE, "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"];
 export const CALENDARS = [CORE, "urn:ietf:params:jmap:calendars"];
@@ -31,7 +33,7 @@ export function sessionUrl(): string {
   return url;
 }
 
-/** Fetches the JMAP session for a token. Returns null when the server rejects the token. */
+/** Fetches the JMAP session for a token. Returns null when the server rejects the token, and throws when it is down. */
 export async function getSession(token: string): Promise<Session | null> {
   const cached = sessions.get(token);
   if (cached && Date.now() - cached.at < SESSION_TTL_MS) return cached.session;
@@ -39,8 +41,12 @@ export async function getSession(token: string): Promise<Session | null> {
   const res = await fetch(sessionUrl(), {
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
+  }).catch((e) => {
+    console.error("Can't reach the mail server:", e);
+    throw new OAuthError(OAuthErrorCode.ServerError, "Can't reach the mail server.");
   });
-  if (!res.ok) return null;
+  if (res.status === 401 || res.status === 403) return null;
+  if (!res.ok) throw new OAuthError(OAuthErrorCode.ServerError, `The mail server returned HTTP ${res.status}.`);
   const data = await res.json();
   const accountId = data.primaryAccounts?.["urn:ietf:params:jmap:mail"];
   if (!accountId || !data.apiUrl) return null;
@@ -54,11 +60,18 @@ export async function getSession(token: string): Promise<Session | null> {
     contactsAccountId: data.primaryAccounts?.["urn:ietf:params:jmap:contacts"],
     username: data.username,
   };
+  for (const [t, s] of sessions) if (Date.now() - s.at >= SESSION_TTL_MS) sessions.delete(t);
   sessions.set(token, { session, at: Date.now() });
   return session;
 }
 
 export class JmapError extends Error {}
+
+/** Drops the cached session on a 401, so the app's next request is told to refresh its token. */
+function httpError(token: string, res: Response, what: string) {
+  if (res.status === 401) sessions.delete(token);
+  return new JmapError(`${what} HTTP ${res.status}`);
+}
 
 /** Runs method calls and returns each response's arguments keyed by call id. */
 export async function call(
@@ -73,7 +86,7 @@ export async function call(
     body: JSON.stringify({ using, methodCalls: calls }),
     cache: "no-store",
   });
-  if (!res.ok) throw new JmapError(`JMAP server returned HTTP ${res.status}`);
+  if (!res.ok) throw httpError(token, res, "JMAP server returned");
   const data = await res.json();
 
   const out: Record<string, any> = {};
@@ -96,7 +109,7 @@ export async function upload(token: string, s: Session, data: Uint8Array, type: 
     headers: { Authorization: `Bearer ${token}`, "Content-Type": type },
     body: data as BodyInit,
   });
-  if (!res.ok) throw new JmapError(`Upload failed with HTTP ${res.status}`);
+  if (!res.ok) throw httpError(token, res, "Upload failed with");
   return (await res.json()).blobId;
 }
 
@@ -105,7 +118,7 @@ export async function download(token: string, s: Session, blobId: string, name: 
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
   });
-  if (!res.ok) throw new JmapError(`Download failed with HTTP ${res.status}`);
+  if (!res.ok) throw httpError(token, res, "Download failed with");
   return new Uint8Array(await res.arrayBuffer());
 }
 
