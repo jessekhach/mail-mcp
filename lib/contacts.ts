@@ -142,13 +142,15 @@ export function registerContactTools(server: McpServer) {
       const filter: Record<string, unknown> = {};
       if (a.query) filter.text = a.query;
       if (a.address_book) filter.inAddressBook = findBook(await getAddressBooks(token, session), a.address_book).id;
-      const r = await run(token, session, [
-        ["ContactCard/query", { accountId: acct, filter, calculateTotal: true }, "q"],
-        ["ContactCard/get", { accountId: acct, "#ids": { resultOf: "q", name: "ContactCard/query", path: "/ids" }, properties: ["id", "name", "nicknames", "organizations", "emails", "phones"] }, "g"],
-      ]);
-      // The server sorts only by date, so sort by name here. Address books are small.
-      const all = r.g.list.map(summarize).sort((x: any, y: any) => (x.name ?? "").localeCompare(y.name ?? ""));
-      return reply({ total: r.q.total, offset: a.offset, results: all.slice(a.offset, a.offset + a.limit) });
+      const { q } = await run(token, session, [["ContactCard/query", { accountId: acct, filter, calculateTotal: true }, "q"]]);
+      // The server sorts only by date, so get every match and sort by name here. It refuses a get of over 500 cards.
+      const cards: any[] = [];
+      for (let i = 0; i < q.ids.length; i += 500) {
+        const r = await run(token, session, [["ContactCard/get", { accountId: acct, ids: q.ids.slice(i, i + 500), properties: ["id", "name", "nicknames", "organizations", "emails", "phones"] }, "g"]]);
+        cards.push(...r.g.list);
+      }
+      const all = cards.map(summarize).sort((x, y) => (x.name ?? "").localeCompare(y.name ?? ""));
+      return reply({ total: q.total, offset: a.offset, results: all.slice(a.offset, a.offset + a.limit) });
     },
   );
 
