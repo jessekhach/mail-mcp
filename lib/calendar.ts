@@ -105,7 +105,8 @@ function timing(a: { start: string; end?: string; time_zone?: string }, fallback
     // An all-day end is the last day, inclusive.
     duration = durationBetween(start, allDay ? new Date(Date.parse(`${end}Z`) + 86_400_000).toISOString().slice(0, 19) : end);
   }
-  const timeZone = allDay ? null : a.time_zone ?? fallbackZone ?? "Etc/UTC";
+  const timeZone = allDay ? null : a.time_zone ?? fallbackZone;
+  if (!allDay && !timeZone) throw new Error("Pass time_zone, this calendar has none set.");
   return { start, duration, timeZone, showWithoutTime: allDay };
 }
 
@@ -164,7 +165,7 @@ export function registerCalendarTools(server: McpServer) {
       inputSchema: z.object({
         after: z.string().optional().describe("Local date or time the range starts, e.g. 2026-11-18. Defaults to today"),
         before: z.string().optional().describe("Local date or time the range ends. Defaults to 14 days after the start"),
-        time_zone: z.string().optional().describe("IANA time zone for after and before, e.g. America/New_York"),
+        time_zone: z.string().optional().describe("IANA time zone for after and before. Defaults to the default calendar's zone"),
         query: z.string().optional().describe("Text to match in title, description, location or participants"),
         calendar: z.string().optional().describe("Calendar name or id; all calendars if omitted"),
         limit: z.number().int().min(1).max(200).default(50),
@@ -175,7 +176,8 @@ export function registerCalendarTools(server: McpServer) {
       const { token, session } = await auth(ctx as Ctx);
       const cals = await getCalendars(token, session);
       const names = Object.fromEntries(cals.map((c) => [c.id, c.name]));
-      const after = localTime(a.after ?? new Date().toISOString().slice(0, 10));
+      const tz = a.time_zone ?? findCalendar(cals).timeZone ?? "Etc/UTC";
+      const after = localTime(a.after ?? localDate(Date.now(), tz));
       const before = a.before ? localTime(a.before) : new Date(Date.parse(`${after}Z`) + 14 * 86_400_000).toISOString().slice(0, 19);
       const filter: Record<string, unknown> = { after, before };
       if (a.query) filter.text = a.query;
@@ -183,12 +185,12 @@ export function registerCalendarTools(server: McpServer) {
       const acct = accountId(session);
       const [r, mine] = await Promise.all([
         run(token, session, [
-          ["CalendarEvent/query", { accountId: acct, filter, sort: [{ property: "start", isAscending: true }], expandRecurrences: true, ...(a.time_zone ? { timeZone: a.time_zone } : {}), limit: a.limit }, "q"],
+          ["CalendarEvent/query", { accountId: acct, filter, sort: [{ property: "start", isAscending: true }], expandRecurrences: true, timeZone: tz, limit: a.limit }, "q"],
           ["CalendarEvent/get", { accountId: acct, "#ids": { resultOf: "q", name: "CalendarEvent/query", path: "/ids" }, properties: SUMMARY }, "g"],
         ]),
         myAddresses(token, session),
       ]);
-      return reply({ after, before, results: r.g.list.map((e: any) => summarize(e, names, mine)) });
+      return reply({ timeZone: tz, after, before, results: r.g.list.map((e: any) => summarize(e, names, mine)) });
     },
   );
 
@@ -360,18 +362,23 @@ export function registerCalendarTools(server: McpServer) {
     async (a, ctx) => {
       const { token, session } = await auth(ctx as Ctx);
       const acct = accountId(session);
-      const r0 = await run(token, session, [["CalendarEvent/get", { accountId: acct, ids: [a.id], properties: ["start", "duration", "timeZone", "showWithoutTime", "participants"] }, "g"]]);
+      const r0 = await run(token, session, [
+        ["CalendarEvent/get", { accountId: acct, ids: [a.id], properties: ["calendarIds", "start", "duration", "timeZone", "showWithoutTime", "participants"] }, "g"],
+        ["Calendar/get", { accountId: acct }, "c"],
+      ]);
       const cur = r0.g.list[0];
       if (!cur) throw new Error(`No event with id ${a.id}`);
+      const cals = r0.c.list as Calendar[];
+      const cal = a.calendar ? findCalendar(cals, a.calendar) : cals.find((c) => cur.calendarIds?.[c.id]);
 
       const patch: Record<string, unknown> = {};
       if (a.title !== undefined) patch.title = a.title;
       if (a.description !== undefined) patch.description = a.description;
       if (a.location !== undefined) patch.locations = a.location ? { l1: { "@type": "Location", name: a.location } } : null;
-      if (a.calendar) patch.calendarIds = { [findCalendar(await getCalendars(token, session), a.calendar).id]: true };
+      if (a.calendar) patch.calendarIds = { [cal!.id]: true };
       if (a.start || a.end || a.time_zone) {
         if (a.start) {
-          const t = timing({ start: a.start, end: a.end, time_zone: a.time_zone ?? cur.timeZone ?? undefined });
+          const t = timing({ start: a.start, end: a.end, time_zone: a.time_zone }, cur.timeZone ?? cal?.timeZone);
           Object.assign(patch, t, a.end ? {} : { duration: isDateOnly(a.start) === !!cur.showWithoutTime ? cur.duration : t.duration });
         } else {
           if (a.end) {
