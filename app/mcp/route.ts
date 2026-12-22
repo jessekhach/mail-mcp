@@ -3,6 +3,7 @@ import { registerTools } from "@/lib/tools";
 import { registerCalendarTools } from "@/lib/calendar";
 import { registerContactTools } from "@/lib/contacts";
 import { registerFilterTools } from "@/lib/filters";
+import { registerMaskedTools } from "@/lib/masked-tools";
 import { getSession } from "@/lib/jmap";
 import { ICON_DATA_URI } from "@/lib/icon";
 
@@ -20,6 +21,7 @@ const handler = createMcpHandler(
     registerCalendarTools(server);
     registerContactTools(server);
     registerFilterTools(server);
+    registerMaskedTools(server);
   },
   { serverInfo },
 );
